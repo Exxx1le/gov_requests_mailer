@@ -6,6 +6,7 @@ from unittest.mock import call, patch
 
 import requests
 
+import document_collector
 import utils
 
 
@@ -14,37 +15,43 @@ class FetchDocumentsByDateTests(unittest.TestCase):
     authority_id = "8005d8c9-4b6d-48d3-861a-2a37e69fccb3"
 
     def setUp(self):
-        get_patch = patch("utils.requests.get")
+        get_patch = patch("document_collector.requests.get")
         self.get = get_patch.start()
         self.addCleanup(get_patch.stop)
-        sleep_patch = patch("utils.sleep")
+        sleep_patch = patch("document_collector.sleep")
         self.sleep = sleep_patch.start()
         self.addCleanup(sleep_patch.stop)
 
-    def response(self, status=200, *, body=b'{"items": []}'):
+    def response(self, status=200, *, items=(), body=None):
+        if body is None:
+            body = json.dumps({
+                "items": list(items), "itemsTotalCount": len(items),
+                "itemsPerPage": document_collector.PAGE_SIZE, "currentPage": 1,
+                "pagesTotalCount": int(bool(items)),
+            }).encode("utf-8")
         response = requests.Response()
         response.status_code = status
-        response.url = utils.API_URL
+        response.url = document_collector.API_URL
         response.encoding = "utf-8"
         response.raw = BytesIO(body)
         return response
 
     def fetch(self):
-        return utils.fetch_documents_by_date(self.date, self.authority_id)
+        return document_collector.fetch_documents_by_date(self.date, self.authority_id)
 
     def test_passes_timeout_and_keeps_existing_filter(self):
         included = {"documentTypeId": "another-type", "eoNumber": "123"}
         excluded = {"documentTypeId": "7ff5b3b5-3757-44f1-bb76-3766cabe3593"}
         without_type = {"eoNumber": "456"}
-        self.get.return_value = self.response(body=json.dumps({
-            "items": [included, excluded, without_type],
-        }).encode("utf-8"))
+        self.get.return_value = self.response(items=[included, excluded, without_type])
 
         self.assertEqual(self.fetch(), [included, without_type])
-        self.get.assert_called_once_with(utils.API_URL, params={
+        self.get.assert_called_once_with(document_collector.API_URL, params={
             "periodType": "day",
             "date": self.date,
             "SignatoryAuthorityId": self.authority_id,
+            "Index": 1,
+            "PageSize": document_collector.PAGE_SIZE,
         }, timeout=30)
         self.sleep.assert_not_called()
 
@@ -61,7 +68,7 @@ class FetchDocumentsByDateTests(unittest.TestCase):
             self.response(),
         ]
 
-        with self.assertLogs("utils", level="WARNING") as logs:
+        with self.assertLogs("document_collector", level="WARNING") as logs:
             self.assertEqual(self.fetch(), [])
 
         self.assertEqual(self.get.call_count, 3)
@@ -75,7 +82,7 @@ class FetchDocumentsByDateTests(unittest.TestCase):
     def test_retries_429_and_5xx(self):
         self.get.side_effect = [self.response(429), self.response(503), self.response()]
 
-        with self.assertLogs("utils", level="WARNING"):
+        with self.assertLogs("document_collector", level="WARNING"):
             self.assertEqual(self.fetch(), [])
 
         self.assertEqual(self.get.call_count, 3)
@@ -85,7 +92,7 @@ class FetchDocumentsByDateTests(unittest.TestCase):
         final_response = self.response(502)
         self.get.side_effect = [self.response(500), self.response(429), final_response]
 
-        with self.assertLogs("utils", level="WARNING") as logs:
+        with self.assertLogs("document_collector", level="WARNING") as logs:
             with self.assertRaises(requests.exceptions.HTTPError) as raised:
                 self.fetch()
 
@@ -99,7 +106,7 @@ class FetchDocumentsByDateTests(unittest.TestCase):
     def test_raises_other_client_errors_without_retrying(self):
         self.get.return_value = self.response(404)
 
-        with self.assertLogs("utils", level="ERROR"):
+        with self.assertLogs("document_collector", level="ERROR"):
             with self.assertRaises(requests.exceptions.HTTPError):
                 self.fetch()
 
@@ -112,7 +119,7 @@ class FetchDocumentsByDateTests(unittest.TestCase):
                 self.get.reset_mock()
                 self.get.return_value = self.response(body=body)
 
-                with self.assertLogs("utils", level="ERROR"):
+                with self.assertLogs("document_collector", level="ERROR"):
                     with self.assertRaises(ValueError):
                         self.fetch()
 
@@ -121,12 +128,12 @@ class FetchDocumentsByDateTests(unittest.TestCase):
 
     def test_fetch_failure_prevents_saving_even_after_receiving_documents(self):
         self.get.side_effect = [
-            self.response(body=b'{"items": [{"eoNumber": "123"}]}'),
+            self.response(items=[{"eoNumber": "123"}]),
             *[requests.exceptions.Timeout("timed out") for _ in range(3)],
         ]
         day = date(2026, 11, 16)
 
-        with patch("utils.save_to_doc") as save, self.assertLogs("utils", level="WARNING"):
+        with patch("utils.save_to_doc") as save, self.assertLogs("document_collector", level="WARNING"):
             with self.assertRaises(requests.exceptions.Timeout):
                 utils.process_documents(day, day)
 

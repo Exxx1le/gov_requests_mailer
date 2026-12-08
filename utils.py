@@ -3,77 +3,16 @@ import os
 from datetime import timedelta
 from pathlib import Path
 from stat import S_ISDIR, S_ISREG
-from time import sleep, time
+from time import time
 
 import docx
-import requests
 from docx import Document  # Для создания DOC-файла
 
-from constants import AUTHORITY_ID, AUTHORITY_NAMES
+from constants import AUTHORITY_NAMES
+from document_collector import collect_documents
 
-# URL для запроса документов
-API_URL = "http://publication.pravo.gov.ru/api/Documents"
+
 logger = logging.getLogger(__name__)
-
-
-def fetch_documents_by_date(date, authority_id):
-    """
-    Fetches documents for a specified date and government authority.
-    Excludes resolutions (documentTypeId=7ff5b3b5-3757-44f1-bb76-3766cabe3593)
-    for all authorities.
-
-    Args:
-        date (str): Date in DD.MM.YYYY format
-        authority_id (str): GUID of the government authority
-
-    Returns:
-        list: List of found documents (excluding resolutions)
-
-    Raises:
-        requests.exceptions.RequestException: The request failed.
-        ValueError: The response was not valid JSON or had an unexpected structure.
-    """
-    params = {
-        "periodType": "day",
-        "date": date,
-        "SignatoryAuthorityId": authority_id
-    }
-
-    max_attempts = 3
-    for attempt in range(1, max_attempts + 1):
-        try:
-            response = requests.get(API_URL, params=params, timeout=30)
-            response.raise_for_status()
-            data = response.json()
-            items = data.get("items") if isinstance(data, dict) else None
-            if not isinstance(items, list) or any(not isinstance(doc, dict) for doc in items):
-                raise ValueError("Ответ API должен содержать список объектов в поле 'items'")
-
-            # Фильтруем результаты, исключая распоряжения
-            return [
-                doc for doc in items
-                if doc.get("documentTypeId") != "7ff5b3b5-3757-44f1-bb76-3766cabe3593"
-            ]
-        except (requests.exceptions.RequestException, ValueError) as error:
-            if isinstance(error, requests.exceptions.HTTPError) and error.response is not None:
-                status = error.response.status_code
-                retryable = status == 429 or 500 <= status < 600
-            else:
-                retryable = isinstance(error, (
-                    requests.exceptions.Timeout,
-                    requests.exceptions.ConnectionError,
-                    requests.exceptions.ChunkedEncodingError,
-                )) and not isinstance(error, requests.exceptions.SSLError)
-
-            will_retry = retryable and attempt < max_attempts
-            logger.log(
-                logging.WARNING if will_retry else logging.ERROR,
-                "Ошибка запроса за %s, орган %s, попытка %d/%d: %s",
-                date, authority_id, attempt, max_attempts, error,
-            )
-            if not will_retry:
-                raise
-            sleep(2 ** (attempt - 1))
 
 
 def add_hyperlink(paragraph, text, url):
@@ -161,40 +100,23 @@ def save_to_doc(documents_by_authority, filename):
     return output_path
 
 
-def process_documents(start_date, end_date):
-    """
-    Main function for fetching and processing documents.
-    Creates a Word document with documents grouped by authority.
-
-    Args:
-        start_date (datetime.date): Start date for document search
-        end_date (datetime.date): End date for document search
-
-    Returns:
-        str: Path to generated DOCX file
-    """
-
-    current_date = start_date
-    all_documents_by_authority = {}
-
-    while current_date <= end_date:
-        formatted_date = current_date.strftime("%d.%m.%Y")
-
-        for authority_id in AUTHORITY_ID:
-            documents = fetch_documents_by_date(formatted_date, authority_id)
-
-            if documents:
-                if authority_id not in all_documents_by_authority:
-                    all_documents_by_authority[authority_id] = []
-
-                all_documents_by_authority[authority_id].extend(documents)
-
-        current_date += timedelta(days=1)
+def save_collection_to_doc(collection):
+    """Render a previously collected snapshot without further API requests."""
+    # Keep the Word renderer's fallback for absent API fields.
+    word_records = [
+        {key: document[key] for key in ("eoNumber", "complexName", "documentDate")
+         if document[key] is not None}
+        for document in collection["documents"]
+    ]
+    all_documents_by_authority = {
+        authority_id: [word_records[index] for index in indexes]
+        for authority_id, indexes in collection["document_indexes_by_authority"].items()
+    }
 
     filename = (
         f"Документы за "
-        f"{start_date.strftime('%Y-%m-%d')} - "
-        f"{end_date.strftime('%Y-%m-%d')}.docx"
+        f"{collection['start_date']} - "
+        f"{collection['end_date']}.docx"
     )
 
     output_path = save_to_doc(
@@ -203,6 +125,11 @@ def process_documents(start_date, end_date):
     )
 
     return output_path
+
+
+def process_documents(start_date, end_date):
+    """Collect documents and return the path to the generated DOCX."""
+    return save_collection_to_doc(collect_documents(start_date, end_date))
 
 
 def _generated_directory():
