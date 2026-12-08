@@ -8,3 +8,6 @@ __pycache__/
 /mailing_history.json
 /.mailing_history.json.*.tmp
 /mailing_history.json.lock
+/config/monitoring_profile.local.yaml
+/config/.monitoring_profile.local.yaml.*.tmp
+/config/monitoring_profile.local.yaml.lock
