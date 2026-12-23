@@ -76,6 +76,7 @@ class MailingHistoryTests(unittest.TestCase):
 
     def test_two_processes_running_main_send_only_once(self):
         worker = """
+import os
 import sys
 import time
 from pathlib import Path
@@ -84,6 +85,7 @@ from unittest.mock import patch
 import main
 import mailing_history
 
+os.environ["NPA_HTML_ENABLED"] = "0"
 mailing_history.HISTORY_FILE = Path(sys.argv[1])
 marker = mailing_history.HISTORY_FILE.with_name('submitted.txt')
 contender = mailing_history.HISTORY_FILE.with_name('contender-ready')

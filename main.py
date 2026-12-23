@@ -1,8 +1,12 @@
 import argparse
 import logging
+import os
 from datetime import date, datetime, timedelta
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
+from dotenv import load_dotenv
+
+from document_collector import collect_documents
 from email_sender import is_definite_send_failure, send_email
 from mailing_history import (
     HistoryError,
@@ -14,7 +18,7 @@ from mailing_history import (
     save_history,
 )
 from recipients import RecipientsError, load_recipients
-from utils import cleanup_generated_file, cleanup_old_files, process_documents
+from utils import cleanup_generated_file, cleanup_old_files, process_documents, save_collection_to_doc
 
 
 logger = logging.getLogger(__name__)
@@ -34,6 +38,28 @@ def _previous_week():
     today = datetime.now(ZoneInfo("Europe/Moscow")).date()
     this_monday = today - timedelta(days=today.weekday())
     return this_monday - timedelta(days=7), this_monday - timedelta(days=1)
+
+
+def _report_enabled():
+    load_dotenv(interpolate=False)
+    return os.getenv("NPA_HTML_ENABLED", "").strip().lower() in {"1", "true", "yes", "on"}
+
+
+def _prepare_report(collection):
+    # Keep all optional dependencies and configuration inside the pre-SMTP fallback.
+    from analysis.replay import mailing_report
+    from analysis.report import DISCLAIMER, render_html, summary
+
+    report = mailing_report(collection, os.getenv("NPA_REPLAY_FILE"))
+    content = render_html(report)
+    if not isinstance(content, bytes) or not content.decode("utf-8").strip():
+        raise ValueError("Пустой HTML.")
+    description = (
+        f"{summary(report)}\n{DISCLAIMER}\n\n"
+        "В DOCX собрана полная подборка. Сохраните HTML-файл и откройте его в браузере "
+        "для поиска и отбора документов."
+    )
+    return description, content
 
 
 def _run_mailing(attempts, start_date, end_date, force):
@@ -67,7 +93,15 @@ def _run_mailing(attempts, start_date, end_date, force):
         stage = "очистить старые документы"
         cleanup_old_files(max_age_days=7)
         stage = "сформировать подборку"
-        file_path = process_documents(start_date, end_date)
+        collection = None
+        if _report_enabled():
+            collection = collect_documents(start_date, end_date)
+            if (collection.get("complete") is not True
+                    or collection["document_count"] != len(collection["documents"])):
+                raise ValueError("Неполный снимок.")
+            file_path = save_collection_to_doc(collection)
+        else:
+            file_path = process_documents(start_date, end_date)
     except Exception as error:
         detail = str(error) if isinstance(error, RecipientsError) else type(error).__name__
         logger.error("Не удалось %s (%s)", stage, detail)
@@ -76,16 +110,33 @@ def _run_mailing(attempts, start_date, end_date, force):
         return 1
 
     subject = f"Подборка нормативных правовых актов за {start_label} — {end_label}"
-    body = (
+    greeting = (
         "Коллеги, добрый день!\n\n"
         "Направляем еженедельную подборку нормативных правовых актов, "
         f"опубликованных за период с {start_label} по {end_label}.\n\n"
-        "Подборка документов представлена во вложении.\n\n"
-        "Письмо сформировано автоматически. Отвечать на него не требуется."
     )
+    closing = "\n\nПисьмо сформировано автоматически. Отвечать на него не требуется."
+    description = "Подборка документов представлена во вложении."
+    attachments = {}
+    if collection is not None:
+        warning = (
+            f"Всего актов — {collection['document_count']}. Внимание! HTML-отчёт недоступен. "
+            "Предварительный отбор не подтверждён. Проверьте полную подборку в DOCX."
+        )
+        try:
+            description, content = _prepare_report(collection)
+            attachments = {
+                "html_bytes": content,
+                "html_filename": f"npa_{start_date}_{end_date}.html",
+                "html_fallback_body": greeting + warning + closing,
+            }
+        except Exception as error:
+            logger.warning("HTML недоступен (%s). Отправляем только DOCX.", type(error).__name__)
+            description = warning
+    body = greeting + description + closing
     save_history(attempts)  # Persist pending before opening the SMTP connection.
     try:
-        send_email(subject, body, file_path)
+        send_email(subject, body, file_path, **attachments)
     except Exception as error:
         attempt["status"] = "failed" if is_definite_send_failure(error) else "uncertain"
         logger.error(
