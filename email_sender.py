@@ -125,8 +125,19 @@ def _submit_message(host, port, user, password, message):
         raise delivery_error
 
 
-def send_email(subject, body, attachment_path=None):
-    """Send a plain-text email with an optional DOCX. Raise if any recipient is refused."""
+def _attach_html(message, content, filename):
+    if (not isinstance(content, bytes) or not content.decode("utf-8").strip()
+            or not isinstance(filename, str) or not re.fullmatch(r"[^/\\:\x00-\x1f]+\.html", filename)):
+        raise ValueError("Ожидаются байты HTML в UTF-8 и имя файла .html.")
+    message.add_attachment(
+        content, maintype="text", subtype="html", params={"charset": "utf-8"},
+        filename=filename, disposition="attachment", cte="base64",
+    )
+
+
+def send_email(subject, body, attachment_path=None, *, html_bytes=None, html_filename=None,
+               html_fallback_body=None):
+    """Send once. Only HTML preparation can opt into a DOCX-only fallback."""
     try:
         host, port, user, password, recipients = _load_email_settings()
         message = EmailMessage()
@@ -145,6 +156,15 @@ def send_email(subject, body, attachment_path=None):
                 subtype="vnd.openxmlformats-officedocument.wordprocessingml.document",
                 filename=attachment.name,
             )
+        if html_bytes is not None or html_filename is not None:
+            try:
+                _attach_html(message, html_bytes, html_filename)
+            except Exception as error:
+                if attachment_path is None or html_fallback_body is None:
+                    raise
+                # add_attachment attaches the new part only after set_content succeeds.
+                message.get_body(preferencelist=("plain",)).set_content(html_fallback_body)
+                logger.warning("Не удалось вложить HTML (%s). Оставлен DOCX.", type(error).__name__)
     except RecipientsError as error:
         logger.error("Не удалось подготовить письмо: %s", error)
         raise

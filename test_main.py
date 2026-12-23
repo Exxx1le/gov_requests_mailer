@@ -1,3 +1,4 @@
+import os
 import smtplib
 import tempfile
 import unittest
@@ -22,6 +23,9 @@ class MailerMainTests(unittest.TestCase):
     document = "generated/Документы за неделю.docx"
 
     def setUp(self):
+        mode = patch.dict(os.environ, {"NPA_HTML_ENABLED": "0"})
+        mode.start()
+        self.addCleanup(mode.stop)
         directory = tempfile.TemporaryDirectory()
         self.addCleanup(directory.cleanup)
         self.history_path = Path(directory.name) / "mailing_history.json"

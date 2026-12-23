@@ -199,6 +199,14 @@ def profile_hash(profile):
     return hashlib.sha256(canonical.encode("utf-8")).hexdigest()
 
 
+def profile_matches(profile, digest):
+    """Accept value hashes and older exports that hashed the original YAML bytes."""
+    if digest == profile_hash(profile):
+        return True
+    path = _effective_path()
+    return hashlib.sha256(path.read_bytes()).hexdigest() == digest and _load(path) == profile
+
+
 def enabled_topics(profile):
     return [
         {"id": topic_id, "group_id": group_id, "label": topic["label"], "scope": topic["scope"]}
