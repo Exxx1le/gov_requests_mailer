@@ -17,6 +17,7 @@ class Report:
     periods: dict[str, str]
     documents: list[dict]
     decisions: list[Decision]
+    flagged: tuple[int, ...] = ()
 
     @property
     def start(self):
