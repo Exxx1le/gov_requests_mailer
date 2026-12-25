@@ -48,16 +48,23 @@ def _report_enabled():
 def _prepare_report(collection):
     # Keep all optional dependencies and configuration inside the pre-SMTP fallback.
     from analysis.replay import mailing_report
-    from analysis.report import DISCLAIMER, render_html, summary
+    from analysis.report import render_html, summary
 
-    report = mailing_report(collection, os.getenv("NPA_REPLAY_FILE"))
+    provider = os.getenv("NPA_PROVIDER", "replay").strip().lower()
+    if provider == "cloudru":
+        from analysis.cloud_titles import cloud_report
+        report = cloud_report(collection)
+    elif provider == "replay":
+        report = mailing_report(collection, os.getenv("NPA_REPLAY_FILE"))
+    else:
+        raise ValueError("Неизвестный источник решений.")
     content = render_html(report)
     if not isinstance(content, bytes) or not content.decode("utf-8").strip():
         raise ValueError("Пустой HTML.")
     description = (
-        f"{summary(report)}\n{DISCLAIMER}\n\n"
+        f"{summary(report)}\n\n"
         "В DOCX собрана полная подборка. Сохраните HTML-файл и откройте его в браузере "
-        "для поиска и отбора документов."
+        "для выполнения мониторинга."
     )
     return description, content
 

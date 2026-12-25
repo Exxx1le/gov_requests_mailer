@@ -172,8 +172,10 @@ class PreviewTests(unittest.TestCase):
                          question="Что проверить? <svg onload=bad()>")])
         html = render_html(preview_report(self.path)).decode()
         self.assertIn("&lt;img", html)
-        self.assertIn("&lt;script&gt;", html)
-        self.assertIn("&lt;svg", html)
+        self.assertNotIn("&lt;script&gt;", html)
+        self.assertNotIn("&lt;svg", html)
+        self.assertNotIn("Что проверить?", html)
+        self.assertNotIn("Вопрос для проверки", html)
         for fragment in ("<img", "innerHTML", "<svg", "<script src", "fetch(", "XMLHttpRequest"):
             self.assertNotIn(fragment, html)
         self.assertNotIn("hidden", html.split("<article ", 1)[1].split(">", 1)[0])

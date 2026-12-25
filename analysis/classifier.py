@@ -12,10 +12,11 @@ from .profile_loader import criteria_for_document, enabled_topics
 
 LABELS = {
     "relevant": "Релевантные",
-    "potentially_relevant": "Спорные",
+    "potentially_relevant": "Нужно проверить",
     "irrelevant": "Исключённые",
 }
 QUESTIONS = {
+    "unresolved": "К какой группе относится документ по официальному названию?",
     "reference": "Какой предмет регулирует акт, указанный по реквизитам?",
     "omnibus": "Какие акты входят в пакет и какие поправки относятся к профилю?",
     "scope": "На кого распространяется акт и затрагивает ли он деятельность компании?",
@@ -125,7 +126,7 @@ def _text(value, limit):
     return value.strip()
 
 
-def _decision(row, allowed_topics):
+def _decision(row, allowed_topics, official_titles_only=False):
     label, kind = row.get("label"), row.get("reason_type")
     if not isinstance(label, str) or label not in REASONS or kind not in REASONS[label]:
         raise ClassificationError("Неверная метка или основание решения.")
@@ -139,7 +140,7 @@ def _decision(row, allowed_topics):
     short = row.get("short_title")
     return Decision(label, kind, reason, tuple(topics),
                     _text(question, 350) if question else "",
-                    _text(short, 180) if short or label == "relevant" else "")
+                    _text(short, 180) if short or (label == "relevant" and not official_titles_only) else "")
 
 
 def _request(profile, batch):
@@ -167,21 +168,27 @@ def _request(profile, batch):
     }
 
 
+def start_call(func, *args, **kwargs):
+    """Keep the caller's deadline independent of socket timeouts and stalled DNS."""
+    result = Future()
+
+    def invoke():
+        try:
+            result.set_result(func(*args, **kwargs))
+        except Exception as error:
+            result.set_exception(error)
+
+    Thread(target=invoke, daemon=True).start()
+    return result
+
+
 def _call(client, request, limits, deadline):
     for attempt in range(limits.retries + 1):
         timeout = min(limits.timeout, deadline - monotonic())
         if timeout <= 0:
             raise TimeoutError
         # A stalled adapter must not block the mailing or trigger overlapping retries.
-        result = Future()
-
-        def invoke():
-            try:
-                result.set_result(client.classify(request, timeout=timeout))
-            except Exception as error:
-                result.set_exception(error)
-
-        Thread(target=invoke, daemon=True).start()
+        result = start_call(client.classify, request, timeout=timeout)
         try:
             return result.result(timeout=timeout)
         except (TimeoutError, ConnectionError):
@@ -189,16 +196,18 @@ def _call(client, request, limits, deadline):
                 raise
 
 
-def classify_documents(documents, profile, client: Client, limits=Limits()):
+def classify_documents(documents, profile, client: Client, limits=Limits(), *,
+                       official_titles_only=False, deadline=None):
     """Validate every batch before returning anything to the renderer."""
-    deadline = monotonic() + limits.budget
+    if deadline is None:
+        deadline = monotonic() + limits.budget
     index_documents(documents)
     allowed = {topic["id"] for topic in enabled_topics(profile)}
     decisions = []
     for start in range(0, len(documents), limits.batch_size):
         batch = documents[start:start + limits.batch_size]
         rows = _call(client, _request(profile, batch), limits, deadline)
-        decisions.extend(_decision(row, allowed) for row in align(batch, rows))
+        decisions.extend(_decision(row, allowed, official_titles_only) for row in align(batch, rows))
         if monotonic() > deadline:
             raise TimeoutError
     return decisions

@@ -93,9 +93,77 @@ class ReportMailingTests(unittest.TestCase):
         self.assertEqual(html.get_content().count("О сетях"), 2)
         self.assertEqual(list(self.root.glob("*.html")), [])
         body = message.get_body().get_content()
+        self.assertNotIn("Предварительный отбор", body)
+        self.assertNotIn("Тексты актов", body)
         for text in ("04.01.2027", "10.01.2027", "Всего актов — 2", "Релевантных — 0",
-                     "спорных — 2", "исключённых — 0", "Предварительный", "браузере"):
+                     "Нужно проверить — 2", "Исключённых — 0",
+                     "Сохраните HTML-файл и откройте его в браузере для выполнения мониторинга."):
             self.assertIn(text, body)
+
+    def test_cloud_title_mailing(self):
+        os.environ["NPA_PROVIDER"] = "cloudru"
+        os.environ["CLOUDRU_API_KEY"] = "test-key"
+        reply = json.dumps({"results": [dict(n=1, reason_type="direct", topic_candidates=[])]})
+        with patch("analysis.cloud_titles.select_model", return_value="model"), \
+                patch("analysis.cloud_titles.generate", return_value=reply) as generate, \
+                self.assertLogs(level="INFO"):
+            self.assertEqual(main.main(self.args), 0)
+            self.assertEqual(main.main(self.args), 0)
+        generate.assert_called_once()
+        self.collect.assert_called_once()
+        self.submit.assert_called_once()
+        message = self.message()
+        docx, html = message.iter_attachments()
+        self.assertEqual(docx.get_payload(decode=True), b"original DOCX")
+        self.assertEqual(html.get_content().count("<article "), 2)
+        self.assertIn("в браузере для выполнения мониторинга.", message.get_body().get_content())
+        self.assertIn("без решения модели — 1", message.get_body().get_content())
+        self.assertIn("Нужно проверить — 1", message.get_body().get_content())
+        self.assertIn("<th>Нужно проверить</th>", html.get_content())
+        self.assertIn("Нужно проверить · 1</button>", html.get_content())
+        for value in (html.get_content(), message.get_body().get_content(), html.get_filename()):
+            for removed in ("cloud.ru", "спорн", "почему нужна проверка", "<aside", "<footer",
+                            "telecom_legal_monitoring", "ruslawod", "creativecommons.org",
+                            "предварительная разбивка", "сроки вступления", "вопрос для проверки"):
+                self.assertNotIn(removed, value.lower())
+        self.assertNotIn("test-key", str(message))
+
+    def test_cloud_key_missing_no_request(self):
+        os.environ["NPA_PROVIDER"] = "cloudru"
+        with patch("analysis.cloud_api._request") as request:
+            self.assert_fallback()
+            request.assert_not_called()
+
+    def test_cloud_catalog_failure_preserves_docx_and_blocks_normal_repeat(self):
+        os.environ.update(NPA_PROVIDER="cloudru", CLOUDRU_API_KEY="test-key")
+        with patch("analysis.cloud_titles.select_model", side_effect=TimeoutError("private-response")), \
+                patch("analysis.cloud_titles.generate") as generate:
+            self.assert_fallback()
+            generate.assert_not_called()
+            self.collect.assert_called_once()
+
+    def test_uncertain_smtp_does_not_repeat_cloud_classification_or_submission(self):
+        os.environ.update(NPA_PROVIDER="cloudru", CLOUDRU_API_KEY="test-key")
+        self.submit.side_effect = TimeoutError
+        with patch("analysis.cloud_titles.select_model", return_value="model"), \
+                patch("analysis.cloud_titles.generate", return_value='{"results":[]}') as generate, \
+                self.assertLogs(level="WARNING"):
+            self.assertEqual(main.main(self.args), 1)
+            self.assertEqual(main.main(self.args), 1)
+        self.assertEqual(self.statuses(), ["uncertain"])
+        self.assertEqual(len(list(self.message().iter_attachments())), 2)
+        generate.assert_called_once()
+        self.submit.assert_called_once()
+        self.cleanup.assert_not_called()
+
+    def test_cloud_provider_alone_does_not_enable_report(self):
+        del os.environ["NPA_HTML_ENABLED"]
+        os.environ.update(NPA_PROVIDER="cloudru", CLOUDRU_API_KEY="test-key")
+        with patch("analysis.cloud_api._request") as request, self.assertLogs(level="INFO"):
+            self.assertEqual(main.main(self.args), 0)
+        self.legacy.assert_called_once()
+        request.assert_not_called()
+        self.assertEqual(len(list(self.message().iter_attachments())), 1)
 
     def test_disabled_by_default_never_loads_profile(self):
         del os.environ["NPA_HTML_ENABLED"]

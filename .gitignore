@@ -1,4 +1,11 @@
 generated/
+/gov_mailer_cloudru.patch
+*.sqlite
+*.sqlite-*
+*.sqlite3
+*.sqlite3-*
+*.db
+*.db-*
 __pycache__/
 .env
 .venv/

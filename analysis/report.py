@@ -11,21 +11,22 @@ from .profile_loader import enabled_topics
 
 
 REASON_NAMES = {
-    "direct": "Прямая связь", "reference": "Только реквизиты",
-    "omnibus": "Пакет поправок", "scope": "Уточнить охват", "outside": "Вне профиля",
+    "unresolved": "Без решения", "direct": "Прямая связь", "reference": "Только реквизиты",
+    "scope": "Уточнить", "outside": "Вне профиля",
 }
 MONTHS = ("января", "февраля", "марта", "апреля", "мая", "июня", "июля",
           "августа", "сентября", "октября", "ноября", "декабря")
-DISCLAIMER = (
-    "Предварительный отбор по заголовкам и реквизитам. Использованы сохранённые решения. "
-    "Тексты актов и сроки вступления в силу не проверялись."
-)
 
 
 def summary(report):
     counts = Counter(d.label for d in report.decisions)
-    return (f"Всего актов — {len(report.documents)}. Релевантных — {counts['relevant']}, "
-            f"спорных — {counts['potentially_relevant']}, исключённых — {counts['irrelevant']}.")
+    missing = sum(d.reason_type == "unresolved" for d in report.decisions)
+    warning = f" В группе «Нужно проверить» без решения модели — {missing}." if missing else ""
+    if report.flagged:
+        positions = ", ".join(f"{idx:03d}" for idx in report.flagged)
+        warning += f" Проверьте позиции {positions} в группе «Исключённые». Найдены термины связи."
+    return (f"Всего актов — {len(report.documents)}. Релевантных — {counts['relevant']}. "
+            f"{LABELS['potentially_relevant']} — {counts['potentially_relevant']}. Исключённых — {counts['irrelevant']}.{warning}")
 
 
 def _period(start, end):
@@ -57,20 +58,9 @@ def _table(periods, counts):
     if len(periods) > 1:
         body += row("Итого", counts[""])
     return (
-        "<table><thead><tr><th>Публикация</th><th>Прямые</th><th>Спорные</th>"
-        f"<th>Искл.</th><th>Всего</th></tr></thead><tbody>{body}</tbody></table>"
-    )
-
-
-def _explanation(counts):
-    total = sum(counts[k] for k in QUESTIONS)
-    if not total:
-        return "Спорных актов в подборке нет. Исключённые публикации доступны для проверки."
-    return (
-        f"<b>Почему нужна проверка · {total}</b><br>"
-        f"Только реквизиты прежнего акта — {counts['reference']}. "
-        f"Не раскрыт состав пакета поправок — {counts['omnibus']}. "
-        f"Нужно уточнить охват норм — {counts['scope']}."
+        f"<table><thead><tr><th>Публикация</th><th>{LABELS['relevant']}</th>"
+        f"<th>{LABELS['potentially_relevant']}</th><th>Искл.</th><th>Всего</th></tr></thead>"
+        f"<tbody>{body}</tbody></table>"
     )
 
 
@@ -94,7 +84,7 @@ def _controls(counts, periods, authorities, topics):
         {week}
         {_select("au", "Все органы запроса", authorities)}
         {_select("topic", "Все темы", topics)}
-        {_select("why", "Все основания", {k: REASON_NAMES[k] for k in QUESTIONS})}
+        {_select("why", "Все основания", {k: REASON_NAMES[k] for k in QUESTIONS if k in REASON_NAMES})}
         <button id="reset">Сбросить</button>
       </div>
     </div>"""
@@ -129,20 +119,16 @@ def _metadata(doc, index):
 
 def _card(index, doc, decision, week, authorities, topics):
     title = escape(doc.get("complexName") or "Название не указано")
-    reason = decision.reason
-    if decision.short_title:
+    if decision.short_title and decision.label == "relevant":
         subject = decision.short_title
-        if reason.startswith(subject + ". "):
-            reason = reason[len(subject) + 2:]
         heading = (f'<h2>{escape(subject)}</h2><details><summary>Полное название</summary>'
                    f'<div class="full">{title}</div></details>')
     else:
         heading = f'<div class="title full">{title}</div>'
-    question = ""
-    if decision.question:
-        question = f"<details><summary>Вопрос для проверки</summary>{escape(decision.question)}</details>"
     tags = " • ".join(escape(topics[key]) for key in decision.topics)
-    kind = decision.reason_type
+    # Both reasons share one reader-facing badge and one filter.
+    kind = "scope" if decision.reason_type == "omnibus" else decision.reason_type
+    tags_html = f'<div class="tags">{tags}</div>' if tags else ""
     identifier = escape(doc.get("eoNumber") or doc["id"])
     return f"""
     <article data-w="{escape(week)}" data-k="{kind}" data-s="{decision.label}"
@@ -151,7 +137,7 @@ def _card(index, doc, decision, week, authorities, topics):
         {_metadata(doc, index)}
         {_link(doc)} <span hidden>{identifier}</span>
       </div>
-      <div>{heading}<p>{escape(reason)}</p>{question}<div class="tags">{tags}</div></div>
+      <div>{heading}{tags_html}</div>
     </article>"""
 
 
@@ -160,7 +146,7 @@ def render_html(report):
     topics = {t["id"]: t["label"] for t in enabled_topics(profile)}
     periods = {start: _period(start, end) for start, end in report.periods.items()}
     counts = {key: Counter() for key in [*periods, ""]}
-    reasons, authorities, used_topics = Counter(), {}, set()
+    authorities, used_topics = {}, set()
     cards = {label: [] for label in LABELS}
     for index, (doc, decision) in enumerate(zip(report.documents, report.decisions, strict=True), 1):
         week = doc.get("week_start", report.start)
@@ -170,7 +156,6 @@ def render_html(report):
         used_topics.update(decision.topics)
         counts[week][decision.label] += 1
         counts[""][decision.label] += 1
-        reasons[decision.reason_type] += 1
         cards[decision.label].append(_card(index, doc, decision, week, ids, topics))
     options = {k: v for k, v in topics.items() if k in used_topics}
     period = _period(report.start, report.end)
@@ -185,18 +170,13 @@ def render_html(report):
 <title>Правовой мониторинг • {period}</title>
 <style>{css}</style></head>
 <body><header><div>
-<small>Юридический мониторинг &nbsp; / &nbsp; {period}</small>
-<h1>Какие акты передать на чтение</h1>
-<p>{summary(report)} {DISCLAIMER}</p></div></header>
+<h1>Юридический мониторинг <span>/ {period}</span></h1>
+<p>{summary(report)}</p></div></header>
 <main>
-<section>{_table(periods, counts)}<aside>{_explanation(reasons)}</aside></section>
+<section>{_table(periods, counts)}</section>
 {_controls(counts[""], periods, authorities, options) if content else ""}
 <div id="count" aria-live="polite">{count}</div>
 {content}
-<footer>Профиль {escape(profile["profile_id"])} v{profile["profile_version"]} ·
-Включено направлений — {len(topics)}. Темы служат ориентиром для проверки.
-Фильтр по органу учитывает все запросы, по которым найден акт.
-Нумерация соответствует порядку исходных записей.</footer>
 </main><script>{js if content else ""}</script></body></html>
 """
     return html.encode("utf-8")
