@@ -151,6 +151,23 @@ class CloudTests(unittest.TestCase):
                 report = self.classify(answer(1, "outside", topics), answer(2))
                 self.assertEqual([d.reason_type for d in report.decisions], ["unresolved", "direct"])
 
+    def test_direct_result_with_four_valid_topics_keeps_priority(self):
+        topics = ["network_infrastructure", "communications_secrecy",
+                  "information_security", "government_interaction"]
+        report = self.classify(answer(1, "direct", topics), answer(2, "outside"))
+        first, second = report.decisions
+        self.assertEqual((first.label, first.reason_type), ("relevant", "direct"))
+        self.assertEqual(first.topics, tuple(topics[:3]))
+        self.assertEqual(second.label, "irrelevant")
+        self.generate.assert_called_once()
+
+    def test_direct_topics_are_validated_before_truncation(self):
+        topics = ["network_infrastructure", "communications_secrecy", "information_security"]
+        for extra in ("unknown", topics[0], None):
+            with self.subTest(extra=extra):
+                report = self.classify(answer(1, "direct", topics + [extra]), answer(2))
+                self.assertEqual([d.reason_type for d in report.decisions], ["unresolved", "direct"])
+
     def test_duplicate_source_ids_do_not_update_index_or_contact_cloud(self):
         self.docs[1]["id"] = self.docs[0]["id"]
         with patch("analysis.cloud_titles.hints") as lookup, self.assertRaises(ValueError):

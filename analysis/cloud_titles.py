@@ -102,12 +102,13 @@ def parse(content, size, allowed):
             raise CloudError("Посторонний идентификатор.")
         topics, kind = row.get("topic_candidates"), row.get("reason_type")
         if (n in answers or not isinstance(kind, str) or kind not in LABEL or kind == "unresolved"
-                or not isinstance(topics, list) or len(topics) > 3
+                or not isinstance(topics, list) or (kind != "direct" and len(topics) > 3)
                 or not all(isinstance(t, str) and t in allowed for t in topics)
                 or len(set(topics)) != len(topics)):
             answers[n] = ("unresolved", [])
         else:
-            answers[n] = (kind, topics)
+            # Preserve a direct match if only the number of valid topics exceeds the limit.
+            answers[n] = (kind, topics[:3])
     return answers
 
 
